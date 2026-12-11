@@ -1,0 +1,72 @@
+{
+  "expo": {
+    "name": "When is My Renewal",
+    "icon": "./assets/app-icon.png",
+    "slug": "kin-keep",
+    "scheme": "kinkeep",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/app-icon.png",
+        "backgroundColor": "#244f3c"
+      },
+      "permissions": [
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
+      "package": "com.jeevajala.renewals"
+    },
+    "plugins": [
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow When is My Renewal to use Face ID to unlock your private family records."
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Allow When is My Renewal to protect the encryption key for your family records."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "When is My Renewal uses your photos when you attach a document image.",
+          "cameraPermission": "When is My Renewal uses the camera to photograph a document.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "cmakeVersion": "3.31.6"
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "0b542b0b-0949-4b77-90e9-ac5b0ca838fd"
+      }
+    }
+  }
+}
