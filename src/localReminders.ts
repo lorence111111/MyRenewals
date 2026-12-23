@@ -1,5 +1,5 @@
 import * as Notifications from 'expo-notifications';
-import { REMINDER_CONFIG } from './reminderConfig';
+import { REMINDER_CONFIG, suggestedReminderDays } from './reminderConfig';
 import type { DocumentRecord } from './localDb';
 
 const CHANNEL = 'expiry-reminders';
@@ -37,15 +37,6 @@ function expiryDate(value: string) {
   const [year, month, day] = value.split('-').map(Number);
   return new Date(year, month - 1, day, 12, 0, 0, 0);
 }
-function addMonths(date: Date, months: number) {
-  const result = new Date(date);
-  const day = result.getDate();
-  result.setDate(1);
-  result.setMonth(result.getMonth() + months);
-  const last = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
-  result.setDate(Math.min(day, last));
-  return result;
-}
 
 function attentionCount(documents: DocumentRecord[], asOf: Date = new Date()) {
   const reference = dateAtLocalNoon(asOf);
@@ -64,36 +55,58 @@ export async function syncAttentionBadge(documents: DocumentRecord[]) {
   return count;
 }
 
+function addDays(date: Date, days: number) {
+  const result = new Date(date);
+  result.setDate(result.getDate() + days);
+  return result;
+}
+
 function plannedDates(document: DocumentRecord) {
   const now = Date.now();
   const expiry = expiryDate(document.expires_on);
-  let next = document.snooze_until
-    ? new Date(document.snooze_until)
-    : addMonths(expiry, -REMINDER_CONFIG.leadMonths);
-  if (REMINDER_CONFIG.testMode && !document.snooze_days) {
-    next = new Date(now + REMINDER_CONFIG.testInitialDelaySeconds * 1000);
-  } else if (next.getTime() < now + 30_000 && expiry.getTime() > now) {
-    next = new Date(now + 60_000);
+  expiry.setHours(REMINDER_CONFIG.reminderHour, 0, 0, 0);
+  const snooze = document.snooze_until ? new Date(document.snooze_until).getTime() : NaN;
+  const futureSnooze = Number.isFinite(snooze) && snooze > now ? snooze : null;
+  if (REMINDER_CONFIG.testMode) {
+    const first = futureSnooze ?? now + REMINDER_CONFIG.testInitialDelaySeconds * 1000;
+    return Array.from({ length: REMINDER_CONFIG.maxScheduledPerDocument }, (_, index) =>
+      new Date(first + index * REMINDER_CONFIG.testRepeatDelaySeconds * 1000));
   }
-  while (next.getTime() < now && (!REMINDER_CONFIG.testMode || next.getTime() + REMINDER_CONFIG.testRepeatDelaySeconds * 1000 < now)) {
-    const remaining = (expiry.getTime() - next.getTime()) / dayMs;
-    const gap = remaining <= 0 ? REMINDER_CONFIG.overdueRepeatDays : remaining <= REMINDER_CONFIG.nearDueDays ? REMINDER_CONFIG.nearDueRepeatDays : REMINDER_CONFIG.farDueRepeatDays;
-    next = REMINDER_CONFIG.testMode ? new Date(next.getTime() + REMINDER_CONFIG.testRepeatDelaySeconds * 1000) : new Date(next.getTime() + gap * dayMs);
+
+  const cutoff = futureSnooze ?? now;
+  let reminderDays: number[] = [...suggestedReminderDays(document.title)];
+  if (document.reminder_plan_days) {
+    try {
+      const parsed: unknown = JSON.parse(document.reminder_plan_days);
+      if (Array.isArray(parsed) && parsed.every((day) => Number.isInteger(day) && day > 0 && day <= 3650)) {
+        reminderDays = [...new Set(parsed as number[])].sort((a, b) => b - a);
+      }
+    } catch { /* Use the app suggested plan if the saved plan is invalid. */ }
   }
-  if (next.getTime() < now) next = new Date(now + 60_000);
-  const dates: Date[] = [];
+  const milestones = reminderDays.map((days) => addDays(expiry, -days))
+    .filter((date) => date.getTime() > cutoff);
+  const dates: Date[] = futureSnooze ? [new Date(futureSnooze), ...milestones] : milestones;
+  // Give a newly added renewal a heads-up if its first milestone has passed.
+  // SQLite stores created_at in UTC. The creation-based time prevents repeats
+  // when the app reloads later.
+  const created = new Date(document.created_at.replace(' ', 'T') + 'Z').getTime();
+  const firstMilestone = addDays(expiry, -Math.max(...reminderDays, 0)).getTime();
+  if (!document.snooze_until && created >= firstMilestone && created + 60_000 > now) {
+    dates.push(new Date(created + 60_000));
+  }
+
+  // Anchor overdue reminders to the expiry date, including after a snooze.
+  let overdue = addDays(expiry, REMINDER_CONFIG.overdueRepeatDays);
+  while (overdue.getTime() <= cutoff) overdue = addDays(overdue, REMINDER_CONFIG.overdueRepeatDays);
   const horizon = now + REMINDER_CONFIG.scheduledHorizonDays * dayMs;
-  for (let index = 0; index < REMINDER_CONFIG.maxScheduledPerDocument && next.getTime() <= horizon; index += 1) {
-    dates.push(next);
-    let gapDays: number;
-    if (next.getTime() >= expiry.getTime()) gapDays = REMINDER_CONFIG.overdueRepeatDays;
-    else if ((expiry.getTime() - next.getTime()) / dayMs <= REMINDER_CONFIG.nearDueDays) gapDays = REMINDER_CONFIG.nearDueRepeatDays;
-    else gapDays = REMINDER_CONFIG.farDueRepeatDays;
-    next = REMINDER_CONFIG.testMode
-      ? new Date(next.getTime() + REMINDER_CONFIG.testRepeatDelaySeconds * 1000)
-      : new Date(next.getTime() + gapDays * dayMs);
+  while (dates.length < REMINDER_CONFIG.maxScheduledPerDocument && overdue.getTime() <= horizon) {
+    dates.push(overdue);
+    overdue = addDays(overdue, REMINDER_CONFIG.overdueRepeatDays);
   }
-  return dates;
+  dates.sort((a, b) => a.getTime() - b.getTime());
+  // Keep the first reminder even when it lies beyond the scheduling horizon.
+  return dates.filter((date, index) => index === 0 || date.getTime() <= horizon)
+    .slice(0, REMINDER_CONFIG.maxScheduledPerDocument);
 }
 
 export function getNextReminderDate(document: DocumentRecord) {
@@ -101,7 +114,17 @@ export function getNextReminderDate(document: DocumentRecord) {
   return plannedDates(document)[0] ?? null;
 }
 
-export async function rescheduleDocumentReminders(documents: DocumentRecord[]) {
+// Serialize rebuilds so overlapping app effects cannot each leave a copy
+// of the same notification in the OS queue.
+let reminderRebuild: Promise<void> = Promise.resolve();
+
+export function rescheduleDocumentReminders(documents: DocumentRecord[]) {
+  const next = reminderRebuild.then(() => rebuildDocumentReminders(documents));
+  reminderRebuild = next.catch(() => {});
+  return next;
+}
+
+async function rebuildDocumentReminders(documents: DocumentRecord[]) {
   await syncAttentionBadge(documents);
   const all = await Notifications.getAllScheduledNotificationsAsync();
   const liveIds = new Set(documents.map((document) => document.id));
@@ -124,8 +147,8 @@ export async function rescheduleDocumentReminders(documents: DocumentRecord[]) {
     for (const date of plannedDates(document)) {
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: 'When is My Renewal',
-          body: 'A family document is approaching or past its expiry date.',
+          title: 'My Renewals',
+          body: 'One of your tracked renewals is approaching or past its due date.',
           badge: attentionCount(documents, date),
           data: { documentId: document.id },
         },

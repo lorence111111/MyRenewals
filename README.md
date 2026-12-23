@@ -1,6 +1,6 @@
-# When is My Renewal
+# My Renewals
 
-When is My Renewal is a local-only family expiry tracker. The MVP has no account server, analytics, cloud database, or network sync. One device owner can keep records for their spouse, children, parents, and other family members.
+My Renewals is a local-only family expiry tracker. The MVP has no account server, analytics, cloud database, or network sync. One device owner can keep records for their spouse, children, parents, and other family members.
 
 ## Local privacy model
 
@@ -22,3 +22,7 @@ For Android local builds, install Android Studio, Android SDK Platform 36, Andro
 - Records without an expiry date cannot be added.
 - Create the device owner's profile once, then add family members and their documents.
 - All dates are interpreted in the device's local timezone.
+
+## Android backup behavior
+
+Android backup rules exclude both the SQLCipher database and the SecureStore preferences containing its device key from cloud backup and device-to-device transfer. The app's manual backup flow creates a separate SQLCipher-encrypted database file protected by a user passphrase; it includes family profiles, renewals, groups, attachments, and app metadata. The user chooses where to save the file and can restore it on a new installation with that passphrase. Restoring replaces the current local records. The passphrase is never stored by the app and cannot be recovered if forgotten. Verify the exclusions in the final release build.
